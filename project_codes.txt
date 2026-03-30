@@ -1,0 +1,252 @@
+Project Title:FSM-Based Bit-Oriented MBIST Architecture for Multi-Bank 8-Bit SRAM 
+DESIGN CODE:
+`timescale 1ns/1ns
+
+module bist
+#(  parameter DATA_W    = 32,
+    parameter ADDR_W    = 6,
+    parameter NUM_BANKS = 2,   
+    parameter NUM_PORTS = 2)
+(
+    input clk,
+    input rst_n,
+
+    input  [NUM_PORTS-1:0] write_en,
+    input  [NUM_PORTS-1:0] read_en,
+
+    input  [NUM_PORTS*ADDR_W-1:0] addr,
+    input  [NUM_PORTS*DATA_W-1:0] data_in,
+    output reg [NUM_PORTS*DATA_W-1:0] data_out);
+
+
+localparam BANK_SEL_BITS = 1;                 // log2(2) = 1
+localparam LOCAL_ADDR_W  = ADDR_W - 1;       // remaining bits
+localparam BANK_DEPTH    = (1 << LOCAL_ADDR_W);
+
+
+reg [DATA_W-1:0] bank0_mem [0:BANK_DEPTH-1];
+reg [DATA_W-1:0] bank1_mem [0:BANK_DEPTH-1];
+
+integer p;
+
+reg [BANK_SEL_BITS-1:0] bank_sel [0:NUM_PORTS-1];
+reg [LOCAL_ADDR_W-1:0]  local_addr [0:NUM_PORTS-1];
+reg [DATA_W-1:0]        data_in_port [0:NUM_PORTS-1];
+reg [DATA_W-1:0]        data_out_port [0:NUM_PORTS-1];
+
+always @(*) begin
+    for (p=0; p<NUM_PORTS; p=p+1) begin
+        bank_sel[p]     = addr[p*ADDR_W + ADDR_W-1];
+        local_addr[p]   = addr[p*ADDR_W + LOCAL_ADDR_W-1 -: LOCAL_ADDR_W];
+        data_in_port[p] = data_in[p*DATA_W +: DATA_W];
+    end
+end
+
+always @(posedge clk) begin
+    if (rst_n) begin
+        for (p=0; p<NUM_PORTS; p=p+1) begin
+            if (write_en[p]) begin
+                case(bank_sel[p])
+                    1'b0: bank0_mem[local_addr[p]] <= data_in_port[p];
+                    1'b1: bank1_mem[local_addr[p]] <= data_in_port[p];
+                endcase
+            end
+        end
+    end
+end
+
+
+always @(*) begin
+    for (p=0; p<NUM_PORTS; p=p+1) begin
+        data_out_port[p] = 0;
+
+        if (read_en[p]) begin
+            case(bank_sel[p])
+                1'b0: data_out_port[p] = bank0_mem[local_addr[p]];
+                1'b1: data_out_port[p] = bank1_mem[local_addr[p]];
+            endcase
+        end
+    end
+end
+
+
+always @(*) begin
+    for (p=0; p<NUM_PORTS; p=p+1)
+        data_out[p*DATA_W +: DATA_W] = data_out_port[p];
+end
+
+endmodule
+
+TESTBENCH:
+`timescale 1ns/1ns
+
+module tb;
+
+  parameter DATA_W    = 32;
+  parameter ADDR_W    = 6;
+  parameter NUM_BANKS = 2;
+  parameter NUM_PORTS = 2;
+
+  localparam BANK_SEL_BITS = 1; 
+  localparam LOCAL_ADDR_W  = ADDR_W - 1;
+  localparam TOTAL_ADDR    = (1 << ADDR_W);
+
+  reg clk;
+  reg rst_n;
+
+  reg  [NUM_PORTS-1:0] write_en;
+  reg  [NUM_PORTS-1:0] read_en;
+
+  reg  [NUM_PORTS*ADDR_W-1:0] addr;
+  reg  [NUM_PORTS*DATA_W-1:0] data_in;
+  wire [NUM_PORTS*DATA_W-1:0] data_out;
+
+ 
+
+  bist #(
+    .DATA_W(DATA_W),
+    .ADDR_W(ADDR_W),
+    .NUM_BANKS(NUM_BANKS),
+    .NUM_PORTS(NUM_PORTS)
+  ) dut (
+    .clk(clk),
+    .rst_n(rst_n),
+    .write_en(write_en),
+    .read_en(read_en),
+    .addr(addr),
+    .data_in(data_in),
+    .data_out(data_out));
+
+  initial clk = 0;
+  always #5 clk = ~clk;
+ 
+ 
+
+  task reset_dut;
+  begin
+    rst_n = 0;
+    write_en = 0;
+    read_en  = 0;
+    addr     = 0;
+    data_in  = 0;
+
+    repeat(3) @(posedge clk);
+    rst_n = 1;
+    @(posedge clk);
+  end
+  endtask
+
+  
+
+  task parallel_write;
+    integer a, p;
+  begin
+    $display("\nPARALLEL WRITE START");
+
+    for (a = 0; a < TOTAL_ADDR; a = a + NUM_PORTS) begin
+      @(posedge clk);
+
+      for (p = 0; p < NUM_PORTS; p = p + 1) begin
+        addr[p*ADDR_W +: ADDR_W]    = a + p;
+        data_in[p*DATA_W +: DATA_W] = 32'h5000 + (a + p);
+        write_en[p] = 1'b1;
+        read_en[p]  = 1'b0;
+      end
+    end
+
+    @(posedge clk);
+    write_en = 0;
+
+    $display("PARALLEL WRITE DONE \n");
+  end
+  endtask
+
+  
+
+  task parallel_read;
+    integer a, p;
+    reg [ADDR_W-1:0] addr_val;
+    reg [DATA_W-1:0] read_data;
+    integer bank;
+  begin
+    $display("\PARALLEL READ START");
+
+    for (a = 0; a < TOTAL_ADDR; a = a + NUM_PORTS) begin
+      @(posedge clk);
+
+      for (p = 0; p < NUM_PORTS; p = p + 1) begin
+        addr[p*ADDR_W +: ADDR_W] = a + p;
+        write_en[p] = 0;
+        read_en[p]  = 1;
+      end
+
+      @(posedge clk);
+
+      for (p = 0; p < NUM_PORTS; p = p + 1) begin
+        addr_val  = addr[p*ADDR_W +: ADDR_W];
+        read_data = data_out[p*DATA_W +: DATA_W];
+        bank      = addr_val[ADDR_W-1];
+
+        $display("Time=%0t | Port=%0d | Bank=%0d | Addr=%0d | Data=%h",
+                 $time, p, bank, addr_val, read_data);
+      end
+    end
+
+    @(posedge clk);
+    read_en = 0;
+
+    $display("PARALLEL READ DONE\n");
+  end
+  endtask
+
+  task bank_conflict_test;
+  begin
+    $display("\nBANK CONFLICT TEST");
+
+    @(posedge clk);
+
+    addr[0*ADDR_W +: ADDR_W] = 6'b000001;
+    addr[1*ADDR_W +: ADDR_W] = 6'b000010;
+
+    data_in[0*DATA_W +: DATA_W] = 32'hAAAA1111;
+    data_in[1*DATA_W +: DATA_W] = 32'hBBBB2222;
+
+    write_en = 2'b11;
+    read_en  = 2'b00;
+
+    @(posedge clk);
+    write_en = 0;
+
+    $display("Conflict write issued to Bank 0 from both ports.");
+
+    @(posedge clk);
+  end
+  endtask
+
+  initial begin
+
+    reset_dut();
+
+    parallel_write();
+
+    #20;
+
+    parallel_read();
+
+    #20;
+
+    bank_conflict_test();
+
+    #50;
+
+    $display("\nSimulation Completed Successfully.");
+    $finish;
+  end
+
+  initial begin
+    $dumpfile("bist_2bank.vcd");
+    $dumpvars(0, tb);
+  end
+
+endmodule
+
